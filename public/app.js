@@ -1,11 +1,8 @@
-// ==========================================
-// SOCKET.IO
-// ==========================================
+"use strict";
 
-const socket = io(window.location.origin, {
-    transports: ["polling", "websocket"],
-    upgrade: true,
-    rememberUpgrade: false,
+const $ = id => document.getElementById(id);
+
+const socket = io({
     reconnection: true,
     reconnectionAttempts: Infinity,
     reconnectionDelay: 1000,
@@ -13,519 +10,364 @@ const socket = io(window.location.origin, {
     timeout: 60000
 });
 
-socket.on("connect", () => {
-    console.log("Classora connected:", socket.id);
-});
-
-socket.on("connect_error", error => {
-    console.error("Connection error:", error.message);
-    toast("اتصال به سرور برقرار نشد.");
-});
-
-socket.on("disconnect", reason => {
-    console.warn("Classora disconnected:", reason);
-
-    if (room) {
-        cleanup();
-        show("home");
-        toast("اتصال قطع شد. برای ورود دوباره به کلاس تلاش کنید.");
-    }
-});
-
-// ==========================================
-// GLOBAL STATE
-// ==========================================
-
-const $ = id => document.getElementById(id);
-
-const panels = [
-    "home",
-    "createPanel",
-    "joinPanel",
-    "classroom"
-];
+const ICE_CONFIG = {
+    iceServers: [
+        { urls: "stun:stun.l.google.com:19302" }
+    ]
+};
 
 let room = null;
 let localStream = null;
 let screenStream = null;
+let audioContext = null;
+let sidetoneGain = null;
+let sidetoneSource = null;
 
-let micOn = false;
-let camOn = false;
-let handUp = false;
+let monitorEnabled = false;
+let micEnabled = true;
+let cameraEnabled = true;
 
-const peers = new Map();
-const pendingCandidates = new Map();
-const screenSenders = new Map();
+let peers = new Map();
+let peerNames = new Map();
+let pendingCandidates = new Map();
+let remoteStreams = new Map();
+let videoTiles = new Map();
 
-const rtcConfig = {
-    iceServers: [
-        { urls: "stun:stun.l.google.com:19302" },
-        { urls: "stun:stun1.l.google.com:19302" }
-    ]
-};
+let toastTimer = null;
 
-// ==========================================
-// UI HELPERS
-// ==========================================
+function toast(message) {
+    const el = $("toast");
 
-function show(id) {
-    panels.forEach(panel => {
-        $(panel).classList.toggle("hidden", panel !== id);
+    el.textContent = message;
+    el.classList.add("show");
+
+    clearTimeout(toastTimer);
+
+    toastTimer = setTimeout(() => {
+        el.classList.remove("show");
+    }, 3000);
+}
+
+function setConnection(online, message) {
+    $("connectionDot").className = online
+        ? "online"
+        : "offline";
+
+    $("connectionText").textContent = message;
+}
+
+socket.on("connect", () => {
+    console.log("Classora connected:", socket.id);
+    setConnection(true, "متصل به سرور");
+});
+
+socket.on("connect_error", error => {
+    console.error("Classora connection error:", error);
+    setConnection(false, "خطا در اتصال");
+});
+
+socket.on("disconnect", reason => {
+    console.warn("Socket disconnected:", reason);
+
+    setConnection(false, "اتصال قطع شد");
+
+    if (room) {
+        cleanupMedia();
+        toast("ارتباط قطع شد. برای ادامه دوباره وارد کلاس شو.");
+        showHome();
+    }
+});
+
+
+function showHome() {
+    $("home").classList.remove("hidden");
+    $("classroom").classList.add("hidden");
+}
+
+function showClassroom() {
+    $("home").classList.add("hidden");
+    $("classroom").classList.remove("hidden");
+}
+
+function requestSocket(event, payload) {
+    return new Promise(resolve => {
+        if (!socket.connected) {
+            resolve({
+                ok: false,
+                error: "هنوز اتصال به سرور برقرار نشده است."
+            });
+            return;
+        }
+
+        socket.timeout(15000).emit(
+            event,
+            payload,
+            (error, result) => {
+                if (error) {
+                    resolve({
+                        ok: false,
+                        error: "سرور پاسخ نداد. دوباره امتحان کنید."
+                    });
+                } else {
+                    resolve(result);
+                }
+            }
+        );
     });
 }
 
-function toast(text) {
-    $("toast").textContent = text;
-    $("toast").classList.add("show");
 
-    setTimeout(() => {
-        $("toast").classList.remove("show");
-    }, 2600);
-}
+// -------------------- CREATE CLASS --------------------
 
-// ==========================================
-// NAVIGATION
-// ==========================================
-
-$("showCreate").onclick = () => show("createPanel");
-$("showJoin").onclick = () => show("joinPanel");
-
-document.querySelectorAll("[data-back]").forEach(button => {
-    button.onclick = () => show("home");
-});
-
-// ==========================================
-// CREATE CLASS
-// ==========================================
-
-$("createBtn").onclick = () => {
-
-    if (!socket.connected) {
-        toast("اتصال به سرور برقرار نیست.");
-        return;
-    }
-
-    socket.emit(
-        "create-class",
-        {
-            className: $("className").value,
-            subject: $("subject").value
-        },
-        handleJoinResult
-    );
-};
-
-// ==========================================
-// JOIN CLASS
-// ==========================================
-
-$("joinBtn").onclick = () => {
-
-    if (!socket.connected) {
-        toast("اتصال به سرور برقرار نیست.");
-        return;
-    }
-
-    socket.emit(
-        "join-class",
-        {
-            code: $("roomCode").value,
-            name: $("studentName").value
-        },
-        handleJoinResult
-    );
-};
-
-// ==========================================
-// JOIN RESULT
-// ==========================================
-
-function handleJoinResult(result) {
-
-    if (!result?.ok) {
-        $("createError").textContent = result?.error || "";
-        $("joinError").textContent = result?.error || "";
-        return;
-    }
-
+$("createBtn").onclick = async () => {
     $("createError").textContent = "";
+
+    const result = await requestSocket("create-class", {
+        teacherName: $("teacherName").value,
+        name: $("className").value,
+        subject: $("subject").value
+    });
+
+    if (!result.ok) {
+        $("createError").textContent = result.error;
+        return;
+    }
+
+    await enterClass(result);
+};
+
+
+// -------------------- JOIN CLASS --------------------
+
+$("joinBtn").onclick = async () => {
     $("joinError").textContent = "";
 
-    room = result;
+    const result = await requestSocket("join-class", {
+        name: $("studentName").value,
+        code: $("classCode").value
+    });
 
-    $("roomTitle").textContent = result.name;
-    $("roomMeta").textContent = result.subject || "کلاس آنلاین";
-    $("visibleCode").textContent = result.code;
+    if (!result.ok) {
+        $("joinError").textContent = result.error;
+        return;
+    }
+
+    await enterClass(result);
+};
+
+
+// -------------------- ENTER CLASS --------------------
+
+async function enterClass(data) {
+    room = data;
+
+    $("roomTitle").textContent = data.name;
+    $("roomMeta").textContent = data.subject;
+    $("visibleCode").textContent = data.code;
 
     $("endBtn").classList.toggle(
         "hidden",
-        result.role !== "teacher"
+        data.role !== "teacher"
     );
 
+    showClassroom();
+
     $("videoGrid").innerHTML = "";
+    $("peopleList").innerHTML = "";
     $("messages").innerHTML = "";
 
+    peers.clear();
+    peerNames.clear();
     pendingCandidates.clear();
+    remoteStreams.clear();
+    videoTiles.clear();
 
-    result.people.forEach(addPersonTile);
-    result.messages.forEach(addMessage);
+    renderPeople(data.people || []);
 
-    show("classroom");
-
-    connectMedia().then(() => {
-
-        if (!room) return;
-
-        result.people
-            .filter(person => person.id !== socket.id)
-            .forEach(person => {
-                createPeer(person.id, true);
-            });
-
-    });
-}
-
-// ==========================================
-// MEDIA
-// ==========================================
-
-async function connectMedia() {
-
-    try {
-
-        if (!navigator.mediaDevices?.getUserMedia) {
-            throw new Error("Media devices unavailable");
-        }
-
-        localStream = await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: true
-        });
-
-    } catch (error) {
-
-        try {
-
-            localStream = await navigator.mediaDevices.getUserMedia({
-                audio: true,
-                video: false
-            });
-
-            toast("دوربین در دسترس نیست؛ تماس صوتی فعال است.");
-
-        } catch {
-
-            localStream = null;
-
-            toast(
-                "مجوز میکروفون و دوربین داده نشد. می‌توانید از چت استفاده کنید."
-            );
-        }
+    for (const message of data.messages || []) {
+        addMessage(message);
     }
 
-    if (!room) return;
+    try {
+        await startMedia();
+    } catch (error) {
+        console.error("Media error:", error);
 
-    if (localStream) {
+        toast("دسترسی به میکروفون یا دوربین ممکن نشد.");
 
-        micOn = localStream.getAudioTracks().some(track => track.enabled);
-        camOn = localStream.getVideoTracks().some(track => track.enabled);
+        // کلاس بدون رسانه هم قابل استفاده است.
+        createLocalTile(null);
+    }
 
-        addVideoTile(
-            socket.id,
-            "شما",
-            localStream,
-            true
-        );
+    for (const person of data.people || []) {
+        if (person.id === socket.id) continue;
 
-        // Attach tracks to peers that may have connected
-        // before media permission was granted.
+        peerNames.set(person.id, person.name);
 
-        for (const [id, pc] of peers) {
-
-            const added = attachLocalTracks(pc);
-
-            if (added) {
-                renegotiatePeer(id, pc);
-            }
-        }
+        createPeer(person.id, false);
     }
 
     updateButtons();
-    updatePresence();
 }
 
-// ==========================================
-// VIDEO TILES
-// ==========================================
 
-function addVideoTile(id, name, stream, isSelf = false) {
+// -------------------- LOCAL MEDIA --------------------
 
-    let card = document.querySelector(`[data-peer="${id}"]`);
+async function startMedia() {
+    localStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+        },
+        video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 24, max: 30 }
+        }
+    });
 
-    if (!card) {
+    micEnabled = true;
+    cameraEnabled = true;
 
-        card = document.createElement("div");
-        card.className = "video-card";
-        card.dataset.peer = id;
+    createLocalTile(localStream);
+}
 
-        card.innerHTML = `
-            <div class="avatar">●</div>
-            <span class="name"></span>
-        `;
+function createLocalTile(stream) {
+    const tile = document.createElement("div");
+    tile.className = "video-tile";
 
-        $("videoGrid").append(card);
-    }
+    const video = document.createElement("video");
 
-    card.querySelector(".name").textContent =
-        name + (isSelf ? " (شما)" : "");
-
-    let video = card.querySelector("video");
+    video.autoplay = true;
+    video.playsInline = true;
+    video.muted = true;
 
     if (stream) {
-
-        if (!video) {
-
-            video = document.createElement("video");
-
-            video.autoplay = true;
-            video.playsInline = true;
-            video.muted = isSelf;
-
-            card.append(video);
-        }
-
         video.srcObject = stream;
-        video.play().catch(() => {});
-
-        card.querySelector(".avatar").classList.add("hidden");
-    }
-}
-
-function removeTile(id) {
-    document.querySelector(`[data-peer="${id}"]`)?.remove();
-}
-
-// ==========================================
-// WEBRTC HELPERS
-// ==========================================
-
-function attachLocalTracks(pc) {
-
-    if (!localStream) return false;
-
-    let added = false;
-
-    for (const track of localStream.getTracks()) {
-
-        const exists = pc.getSenders().some(
-            sender => sender.track?.kind === track.kind
-        );
-
-        if (!exists) {
-            pc.addTrack(track, localStream);
-            added = true;
-        }
     }
 
-    return added;
+    const name = document.createElement("div");
+    name.className = "video-name";
+    name.textContent = "شما";
+
+    tile.append(video, name);
+
+    $("videoGrid").prepend(tile);
+
+    videoTiles.set(socket.id, {
+        tile,
+        video,
+        name
+    });
 }
 
-function createPeer(id, initiator) {
 
-    if (!room || id === socket.id) return null;
+// -------------------- WEBRTC --------------------
 
+function createPeer(id, shouldOffer) {
     if (peers.has(id)) {
         return peers.get(id);
     }
 
-    const pc = new RTCPeerConnection(rtcConfig);
+    const pc = new RTCPeerConnection(ICE_CONFIG);
 
     peers.set(id, pc);
 
-    attachLocalTracks(pc);
+    if (localStream) {
+        localStream.getTracks().forEach(track => {
+            pc.addTrack(track, localStream);
+        });
+    }
 
     pc.onicecandidate = event => {
+        if (!event.candidate) return;
 
-        if (event.candidate && room) {
-
-            socket.emit("signal", {
-                to: id,
-                data: {
-                    candidate: event.candidate
-                }
-            });
-        }
+        socket.emit("signal", {
+            target: id,
+            data: {
+                candidate: event.candidate
+            }
+        });
     };
 
     pc.ontrack = event => {
+        let stream = remoteStreams.get(id);
 
-        const stream = event.streams[0];
+        if (!stream) {
+            stream = event.streams[0] || new MediaStream();
 
-        if (stream) {
-            addVideoTile(id, peerName(id), stream);
+            remoteStreams.set(id, stream);
+
+            createRemoteTile(id, stream);
+        }
+
+        if (!event.streams[0] &&
+            !stream.getTracks().some(t => t.id === event.track.id)) {
+            stream.addTrack(event.track);
         }
     };
 
     pc.onconnectionstatechange = () => {
+        console.log("Peer state:", id, pc.connectionState);
 
-        console.log(
-            "Peer connection:",
-            id,
-            pc.connectionState
-        );
-
-        if (pc.connectionState === "failed") {
-
-            pc.close();
-
-            peers.delete(id);
-            pendingCandidates.delete(id);
-
-            removeTile(id);
+        if (
+            pc.connectionState === "failed" ||
+            pc.connectionState === "closed"
+        ) {
+            removePeer(id);
         }
     };
 
-    pc.oniceconnectionstatechange = () => {
-
-        console.log(
-            "ICE connection:",
-            id,
-            pc.iceConnectionState
-        );
+    pc.onicecandidateerror = event => {
+        console.warn("ICE candidate error:", event);
     };
 
-    if (initiator) {
+    if (shouldOffer) {
         createOffer(id, pc);
     }
 
     return pc;
 }
 
-// ==========================================
-// CREATE OFFER
-// ==========================================
-
 async function createOffer(id, pc) {
-
     try {
-
         const offer = await pc.createOffer();
 
         await pc.setLocalDescription(offer);
 
         socket.emit("signal", {
-            to: id,
+            target: id,
             data: {
                 description: pc.localDescription
             }
         });
 
     } catch (error) {
-
         console.error("Offer error:", error);
     }
 }
 
-// ==========================================
-// RENEGOTIATION
-// ==========================================
+async function handleSignal(from, data) {
+    let pc = peers.get(from);
 
-async function renegotiatePeer(id, pc) {
+    if (!pc) {
+        pc = createPeer(from, false);
+    }
 
     try {
-
-        if (pc.signalingState !== "stable") {
-            return;
-        }
-
-        const offer = await pc.createOffer();
-
-        await pc.setLocalDescription(offer);
-
-        socket.emit("signal", {
-            to: id,
-            data: {
-                description: pc.localDescription
-            }
-        });
-
-    } catch (error) {
-
-        console.error("Renegotiation error:", error);
-    }
-}
-
-// ==========================================
-// ICE CANDIDATE QUEUE
-// ==========================================
-
-async function addCandidate(id, pc, candidate) {
-
-    try {
-
-        if (!pc.remoteDescription) {
-
-            if (!pendingCandidates.has(id)) {
-                pendingCandidates.set(id, []);
-            }
-
-            pendingCandidates.get(id).push(candidate);
-
-            return;
-        }
-
-        await pc.addIceCandidate(candidate);
-
-    } catch (error) {
-
-        console.error("ICE candidate error:", error);
-    }
-}
-
-async function flushCandidates(id, pc) {
-
-    const candidates = pendingCandidates.get(id) || [];
-
-    pendingCandidates.delete(id);
-
-    for (const candidate of candidates) {
-
-        try {
-            await pc.addIceCandidate(candidate);
-        } catch (error) {
-            console.error("Queued ICE error:", error);
-        }
-    }
-}
-
-// ==========================================
-// SIGNALING
-// ==========================================
-
-socket.on("signal", async ({ from, data }) => {
-
-    if (!room) return;
-
-    const pc = createPeer(from, false);
-
-    if (!pc) return;
-
-    try {
-
         if (data.description) {
-
             await pc.setRemoteDescription(data.description);
 
             await flushCandidates(from, pc);
 
             if (data.description.type === "offer") {
-
                 const answer = await pc.createAnswer();
 
                 await pc.setLocalDescription(answer);
 
                 socket.emit("signal", {
-                    to: from,
+                    target: from,
                     data: {
                         description: pc.localDescription
                     }
@@ -534,524 +376,544 @@ socket.on("signal", async ({ from, data }) => {
         }
 
         if (data.candidate) {
-
-            await addCandidate(
-                from,
-                pc,
-                data.candidate
-            );
+            await addCandidate(from, pc, data.candidate);
         }
 
     } catch (error) {
-
-        console.error("Signaling error:", error);
+        console.error("Signal error:", error);
     }
-});
-
-// ==========================================
-// PEER EVENTS
-// ==========================================
-
-function peerName(id) {
-
-    return room?.people?.find(person => person.id === id)?.name
-        || "شرکت‌کننده";
 }
 
-socket.on("peer-joined", person => {
+async function addCandidate(id, pc, candidate) {
+    if (!pc.remoteDescription) {
+        if (!pendingCandidates.has(id)) {
+            pendingCandidates.set(id, []);
+        }
 
-    if (!room) return;
-
-    const exists = room.people.some(
-        item => item.id === person.id
-    );
-
-    if (!exists) {
-        room.people.push(person);
+        pendingCandidates.get(id).push(candidate);
+        return;
     }
 
-    addPersonTile(person);
+    try {
+        await pc.addIceCandidate(candidate);
+    } catch (error) {
+        console.warn("ICE candidate rejected:", error);
+    }
+}
 
-    createPeer(person.id, false);
+async function flushCandidates(id, pc) {
+    const candidates = pendingCandidates.get(id) || [];
 
-    toast(`${person.name} وارد کلاس شد.`);
-});
-
-socket.on("peer-left", ({ id }) => {
-
-    if (!room) return;
-
-    peers.get(id)?.close();
-
-    peers.delete(id);
     pendingCandidates.delete(id);
 
-    removeTile(id);
-
-    room.people = room.people.filter(
-        person => person.id !== id
-    );
-
-    renderPeople();
-
-    toast("یک نفر از کلاس خارج شد.");
-});
-
-socket.on("roster", list => {
-
-    if (!room) return;
-
-    room.people = list;
-
-    renderPeople();
-});
-
-// ==========================================
-// CHAT
-// ==========================================
-
-socket.on("chat-message", addMessage);
-
-function addMessage(message) {
-
-    const element = document.createElement("div");
-
-    element.className = "message";
-
-    const name = document.createElement("b");
-
-    name.textContent =
-        message.name +
-        (message.role === "teacher" ? " · معلم" : "");
-
-    const text = document.createElement("span");
-
-    text.textContent = message.text;
-
-    element.append(name, text);
-
-    $("messages").append(element);
-
-    $("messages").scrollTop =
-        $("messages").scrollHeight;
+    for (const candidate of candidates) {
+        await addCandidate(id, pc, candidate);
+    }
 }
 
-$("chatForm").onsubmit = event => {
 
+// -------------------- PEER EVENTS --------------------
+
+socket.on("peer-joined", person => {
+    if (!room) return;
+
+    peerNames.set(person.id, person.name);
+
+    createPeer(person.id, true);
+});
+
+socket.on("signal", async data => {
+    if (!room) return;
+
+    await handleSignal(data.from, data.data);
+});
+
+socket.on("peer-left", id => {
+    removePeer(id);
+});
+
+function removePeer(id) {
+    const pc = peers.get(id);
+
+    if (pc) {
+        pc.close();
+    }
+
+    peers.delete(id);
+    peerNames.delete(id);
+    pendingCandidates.delete(id);
+    remoteStreams.delete(id);
+
+    const tile = videoTiles.get(id);
+
+    if (tile) {
+        tile.tile.remove();
+        videoTiles.delete(id);
+    }
+}
+
+
+// -------------------- REMOTE VIDEO --------------------
+
+function createRemoteTile(id, stream) {
+    if (videoTiles.has(id)) return;
+
+    const tile = document.createElement("div");
+    tile.className = "video-tile";
+
+    const video = document.createElement("video");
+
+    video.autoplay = true;
+    video.playsInline = true;
+    video.srcObject = stream;
+
+    const name = document.createElement("div");
+    name.className = "video-name";
+    name.textContent = peerNames.get(id) || "کاربر";
+
+    tile.append(video, name);
+
+    $("videoGrid").append(tile);
+
+    videoTiles.set(id, {
+        tile,
+        video,
+        name
+    });
+
+    video.play().catch(error => {
+        console.warn("Remote video playback blocked:", error);
+    });
+}
+
+
+// -------------------- AUDIO MONITOR --------------------
+
+async function toggleMonitor() {
+    if (!localStream) {
+        toast("ابتدا باید به میکروفون دسترسی داشته باشی.");
+        return;
+    }
+
+    if (monitorEnabled) {
+        if (sidetoneGain) {
+            sidetoneGain.gain.value = 0;
+        }
+
+        monitorEnabled = false;
+
+        $("monitorBtn").classList.remove("active");
+
+        toast("شنیدن صدای خودت خاموش شد.");
+        return;
+    }
+
+    try {
+        if (!audioContext) {
+            audioContext = new AudioContext();
+        }
+
+        if (audioContext.state === "suspended") {
+            await audioContext.resume();
+        }
+
+        const audioTrack = localStream.getAudioTracks()[0];
+
+        if (!audioTrack || !audioTrack.enabled) {
+            toast("ابتدا میکروفون را روشن کن.");
+            return;
+        }
+
+        if (!sidetoneSource) {
+            sidetoneSource = audioContext.createMediaStreamSource(
+                new MediaStream([audioTrack])
+            );
+
+            sidetoneGain = audioContext.createGain();
+
+            sidetoneSource.connect(sidetoneGain);
+            sidetoneGain.connect(audioContext.destination);
+        }
+
+        sidetoneGain.gain.value = 0.35;
+
+        monitorEnabled = true;
+
+        $("monitorBtn").classList.add("active");
+
+        toast("شنیدن صدای خودت فعال شد.");
+
+    } catch (error) {
+        console.error("Monitor error:", error);
+        toast("فعال‌سازی شنیدن صدای خودت ناموفق بود.");
+    }
+}
+
+$("monitorBtn").onclick = toggleMonitor;
+
+
+// -------------------- MICROPHONE --------------------
+
+$("micBtn").onclick = () => {
+    if (!localStream) {
+        toast("میکروفون در دسترس نیست.");
+        return;
+    }
+
+    micEnabled = !micEnabled;
+
+    localStream.getAudioTracks().forEach(track => {
+        track.enabled = micEnabled;
+    });
+
+    if (!micEnabled && monitorEnabled) {
+        sidetoneGain.gain.value = 0;
+    }
+
+    socket.emit("update-media-status", {
+        muted: !micEnabled,
+        cameraOff: !cameraEnabled
+    });
+
+    updateButtons();
+};
+
+
+// -------------------- CAMERA --------------------
+
+$("camBtn").onclick = () => {
+    if (!localStream) {
+        toast("دوربین در دسترس نیست.");
+        return;
+    }
+
+    cameraEnabled = !cameraEnabled;
+
+    localStream.getVideoTracks().forEach(track => {
+        track.enabled = cameraEnabled;
+    });
+
+    socket.emit("update-media-status", {
+        muted: !micEnabled,
+        cameraOff: !cameraEnabled
+    });
+
+    updateButtons();
+};
+
+function updateButtons() {
+    $("micBtn").textContent = micEnabled
+        ? "🎙️ میکروفون روشن"
+        : "🔇 میکروفون خاموش";
+
+    $("camBtn").textContent = cameraEnabled
+        ? "📷 دوربین روشن"
+        : "🚫 دوربین خاموش";
+
+    $("micBtn").classList.toggle("active", micEnabled);
+    $("camBtn").classList.toggle("active", cameraEnabled);
+}
+
+
+// -------------------- SCREEN SHARING --------------------
+
+let screenSenders = new Map();
+
+$("screenBtn").onclick = async () => {
+    if (screenStream) {
+        await stopScreenShare();
+        return;
+    }
+
+    try {
+        screenStream = await navigator.mediaDevices.getDisplayMedia({
+            video: true,
+            audio: false
+        });
+
+        const screenTrack = screenStream.getVideoTracks()[0];
+
+        for (const [id, pc] of peers) {
+            const sender = pc.getSenders().find(s =>
+                s.track?.kind === "video"
+            );
+
+            if (sender) {
+                screenSenders.set(id, sender);
+                await sender.replaceTrack(screenTrack);
+            }
+        }
+
+        const localVideo = videoTiles.get(socket.id)?.video;
+
+        if (localVideo) {
+            localVideo.srcObject = screenStream;
+        }
+
+        $("screenBtn").textContent = "⏹ توقف اشتراک";
+
+        screenTrack.onended = stopScreenShare;
+
+    } catch (error) {
+        console.error("Screen sharing error:", error);
+        toast("اشتراک صفحه شروع نشد.");
+    }
+};
+
+async function stopScreenShare() {
+    if (!screenStream) return;
+
+    screenStream.getTracks().forEach(track => track.stop());
+
+    screenStream = null;
+
+    for (const [id, sender] of screenSenders) {
+        const cameraTrack = localStream?.getVideoTracks()[0];
+
+        try {
+            await sender.replaceTrack(
+                cameraTrack && cameraTrack.enabled
+                    ? cameraTrack
+                    : null
+            );
+        } catch (error) {
+            console.warn(error);
+        }
+    }
+
+    screenSenders.clear();
+
+    const localVideo = videoTiles.get(socket.id)?.video;
+
+    if (localVideo) {
+        localVideo.srcObject = localStream;
+    }
+
+    $("screenBtn").textContent = "🖥️ اشتراک صفحه";
+}
+
+
+// -------------------- CHAT --------------------
+
+$("chatForm").onsubmit = event => {
     event.preventDefault();
 
-    const text = $("chatInput").value.trim();
+    const message = $("chatInput").value.trim();
 
-    if (!text) return;
+    if (!message || !room) return;
 
-    socket.emit("chat", text);
+    socket.emit("chat-message", { message });
 
     $("chatInput").value = "";
 };
 
-// ==========================================
-// PRESENCE
-// ==========================================
+socket.on("chat-message", addMessage);
 
-function updatePresence() {
+function addMessage(message) {
+    const item = document.createElement("div");
+    item.className = "message";
 
-    if (!room) return;
+    const sender = document.createElement("strong");
+    sender.textContent = message.sender;
 
-    socket.emit("presence", {
-        mic: micOn,
-        camera: camOn
-    });
+    const text = document.createElement("div");
+    text.textContent = message.message;
+
+    item.append(sender, text);
+
+    $("messages").append(item);
+
+    $("messages").scrollTop = $("messages").scrollHeight;
 }
 
-function updateButtons() {
 
-    $("micBtn").classList.toggle("active", micOn);
-    $("camBtn").classList.toggle("active", camOn);
+// -------------------- PEOPLE --------------------
 
-    $("micBtn").textContent =
-        micOn ? "🎙️ میکروفون روشن" : "🔇 میکروفون خاموش";
-
-    $("camBtn").textContent =
-        camOn ? "📷 دوربین روشن" : "🚫 دوربین خاموش";
-}
-
-// ==========================================
-// MICROPHONE
-// ==========================================
-
-$("micBtn").onclick = () => {
-
-    if (!localStream) {
-        return toast("میکروفون در دسترس نیست.");
-    }
-
-    micOn = !micOn;
-
-    localStream.getAudioTracks().forEach(track => {
-        track.enabled = micOn;
-    });
-
-    updateButtons();
-    updatePresence();
-};
-
-// ==========================================
-// CAMERA
-// ==========================================
-
-$("camBtn").onclick = () => {
-
-    if (!localStream) {
-        return toast("دوربین در دسترس نیست.");
-    }
-
-    camOn = !camOn;
-
-    localStream.getVideoTracks().forEach(track => {
-        track.enabled = camOn;
-    });
-
-    updateButtons();
-    updatePresence();
-};
-
-// ==========================================
-// RAISE HAND
-// ==========================================
-
-$("handBtn").onclick = () => {
-
-    handUp = !handUp;
-
-    socket.emit("raise-hand", handUp);
-
-    $("handBtn").classList.toggle("active", handUp);
-
-    $("handBtn").textContent =
-        handUp
-            ? "✋ دست بالا است"
-            : "✋ بالا بردن دست";
-};
-
-socket.on("hand-raised", person => {
-
-    toast(`${person.name} دست خود را بالا برده است.`);
+socket.on("roster", people => {
+    renderPeople(people);
 });
 
-// ==========================================
-// MODERATION
-// ==========================================
-
-socket.on("moderation", ({ action }) => {
-
-    if (!localStream) return;
-
-    if (action === "mute") {
-
-        localStream.getAudioTracks().forEach(track => {
-            track.enabled = false;
-        });
-
-        micOn = false;
-
-        updateButtons();
-        updatePresence();
-
-        toast("میکروفون شما توسط معلم قطع شد.");
-    }
-
-    if (action === "camera-off") {
-
-        localStream.getVideoTracks().forEach(track => {
-            track.enabled = false;
-        });
-
-        camOn = false;
-
-        updateButtons();
-        updatePresence();
-
-        toast("دوربین شما توسط معلم خاموش شد.");
-    }
-});
-
-// ==========================================
-// PEOPLE LIST
-// ==========================================
-
-function addPersonTile(person) {
-
-    addVideoTile(
-        person.id,
-        person.name,
-        person.id === socket.id ? localStream : null,
-        person.id === socket.id
-    );
-
-    renderPeople();
-}
-
-function renderPeople() {
-
-    if (!room) return;
-
-    $("peopleCount").textContent =
-        `${room.people.length}/5`;
-
+function renderPeople(people) {
     $("peopleList").innerHTML = "";
 
-    room.people.forEach(person => {
+    $("peopleCount").textContent =
+        `${people.length} نفر از ۵ نفر`;
 
-        const row = document.createElement("div");
-
-        row.className = "person";
+    for (const person of people) {
+        const item = document.createElement("div");
+        item.className = "person";
 
         const label = document.createElement("span");
 
         label.textContent =
-            `${person.name}` +
-            (person.role === "teacher" ? " · معلم" : "") +
-            (person.hand ? " · ✋" : "");
+            `${person.name} ${person.role === "teacher" ? "👑" : ""}`;
 
-        const status = document.createElement("small");
+        const status = document.createElement("span");
 
         status.textContent =
-            `${person.mic ? "🎙️" : "🔇"} ` +
-            `${person.camera ? "📷" : "◼"}`;
+            `${person.muted ? "🔇" : "🎙️"} ${person.cameraOff ? "🚫" : "📷"} ${person.handRaised ? "✋" : ""}`;
 
-        row.append(label, status);
+        item.append(label, status);
 
         if (
-            room.role === "teacher" &&
-            person.role !== "teacher"
+            room?.role === "teacher" &&
+            person.role === "student"
         ) {
+            const actions = document.createElement("div");
 
             const mute = document.createElement("button");
-
-            mute.textContent = "قطع صدا";
+            mute.textContent = "درخواست قطع صدا";
 
             mute.onclick = () => {
-
                 socket.emit("teacher-control", {
-                    targetId: person.id,
+                    target: person.id,
                     action: "mute"
                 });
             };
 
             const camera = document.createElement("button");
-
-            camera.textContent = "قطع تصویر";
+            camera.textContent = "درخواست دوربین";
 
             camera.onclick = () => {
-
                 socket.emit("teacher-control", {
-                    targetId: person.id,
-                    action: "camera-off"
+                    target: person.id,
+                    action: "camera"
                 });
             };
 
-            row.append(mute, camera);
+            actions.append(mute, camera);
+            item.append(actions);
         }
 
-        $("peopleList").append(row);
-    });
+        $("peopleList").append(item);
+    }
 }
 
-// ==========================================
-// SCREEN SHARING
-// ==========================================
 
-$("screenBtn").onclick = async () => {
+// -------------------- HAND RAISE --------------------
 
-    try {
-
-        if (screenStream) {
-
-            stopScreenShare();
-
-            return;
-        }
-
-        screenStream =
-            await navigator.mediaDevices.getDisplayMedia({
-                video: true,
-                audio: false
-            });
-
-        const track = screenStream.getVideoTracks()[0];
-
-        for (const [id, pc] of peers) {
-
-            const sender = pc.getSenders().find(
-                item => item.track?.kind === "video"
-            );
-
-            if (sender) {
-
-                await sender.replaceTrack(track);
-
-                screenSenders.set(id, sender);
-
-            } else {
-
-                const newSender = pc.addTrack(
-                    track,
-                    screenStream
-                );
-
-                screenSenders.set(id, newSender);
-
-                renegotiatePeer(id, pc);
-            }
-        }
-
-        addVideoTile(
-            socket.id,
-            "اشتراک صفحه شما",
-            screenStream,
-            true
-        );
-
-        track.onended = stopScreenShare;
-
-        toast("اشتراک صفحه فعال شد.");
-
-    } catch (error) {
-
-        toast("اشتراک صفحه شروع نشد: " + error.message);
+$("handBtn").onclick = () => {
+    if (room) {
+        socket.emit("raise-hand");
     }
 };
 
-async function stopScreenShare() {
+socket.on("hand-update", data => {
+    toast(data.raised ? "یک نفر دستش را بالا برد." : "دست پایین آورده شد.");
+});
 
-    if (!screenStream) return;
 
-    screenStream.getTracks().forEach(track => {
-        track.stop();
-    });
+// -------------------- TEACHER CONTROL REQUESTS --------------------
 
-    screenStream = null;
+socket.on("control-request", data => {
+    const action = data.action;
 
-    for (const [id, sender] of screenSenders) {
+    const accepted = confirm(
+        action === "mute"
+            ? "معلم درخواست کرده میکروفونت خاموش شود. قبول می‌کنی؟"
+            : "معلم درخواست کرده دوربینت خاموش شود. قبول می‌کنی؟"
+    );
 
-        const cameraTrack =
-            localStream?.getVideoTracks()[0] || null;
+    if (!accepted) return;
 
-        try {
-            await sender.replaceTrack(cameraTrack);
-        } catch (error) {
-            console.error("Screen restore error:", error);
-        }
+    if (action === "mute" && micEnabled) {
+        $("micBtn").click();
     }
 
-    screenSenders.clear();
-
-    if (localStream) {
-        addVideoTile(
-            socket.id,
-            "شما",
-            localStream,
-            true
-        );
+    if (action === "camera" && cameraEnabled) {
+        $("camBtn").click();
     }
+});
 
-    toast("اشتراک صفحه پایان یافت.");
-}
 
-// ==========================================
-// COPY CODE
-// ==========================================
+// -------------------- COPY CLASS CODE --------------------
 
-$("copyCode").onclick = () => {
+$("copyCode").onclick = async () => {
+    try {
+        await navigator.clipboard.writeText(room.code);
+        toast("کد کلاس کپی شد.");
+    } catch {
+        toast("کپی کد انجام نشد.");
+    }
+};
 
+
+// -------------------- LEAVE CLASS --------------------
+
+$("leaveBtn").onclick = async () => {
     if (!room) return;
 
-    navigator.clipboard.writeText(room.code)
-        .then(() => toast("کد کلاس کپی شد."))
-        .catch(() => toast("کپی کد انجام نشد."));
+    await requestSocket("leave-class", {});
+
+    cleanupMedia();
+    showHome();
+
+    toast("از کلاس خارج شدی.");
 };
 
-// ==========================================
-// LEAVE CLASS
-// ==========================================
 
-$("leaveBtn").onclick = () => {
-
-    if (room && socket.connected) {
-        socket.emit("leave-class");
-    }
-
-    cleanup();
-
-    show("home");
-};
-
-// ==========================================
-// END CLASS
-// ==========================================
+// -------------------- END CLASS --------------------
 
 $("endBtn").onclick = () => {
+    if (!room || room.role !== "teacher") return;
 
-    if (!room) return;
-
-    if (confirm("کلاس برای همه پایان یابد؟")) {
-        socket.emit("end-class");
+    if (!confirm("آیا مطمئنی می‌خواهی کلاس را پایان بدهی؟")) {
+        return;
     }
+
+    socket.emit("end-class");
 };
 
 socket.on("class-ended", () => {
+    cleanupMedia();
+    showHome();
 
     toast("کلاس توسط معلم پایان یافت.");
-
-    cleanup();
-
-    show("home");
 });
 
-// ==========================================
-// CLEANUP
-// ==========================================
 
-function cleanup() {
+// -------------------- CLEANUP --------------------
 
-    peers.forEach(pc => {
-        pc.close();
-    });
+function cleanupMedia() {
+    for (const id of [...peers.keys()]) {
+        removePeer(id);
+    }
+
+    if (screenStream) {
+        screenStream.getTracks().forEach(track => track.stop());
+        screenStream = null;
+    }
+
+    if (localStream) {
+        localStream.getTracks().forEach(track => track.stop());
+        localStream = null;
+    }
+
+    if (audioContext) {
+        audioContext.close().catch(console.error);
+        audioContext = null;
+    }
+
+    sidetoneSource = null;
+    sidetoneGain = null;
+
+    monitorEnabled = false;
+    micEnabled = true;
+    cameraEnabled = true;
 
     peers.clear();
-
+    peerNames.clear();
     pendingCandidates.clear();
+    remoteStreams.clear();
+    videoTiles.clear();
     screenSenders.clear();
-
-    localStream?.getTracks().forEach(track => {
-        track.stop();
-    });
-
-    screenStream?.getTracks().forEach(track => {
-        track.stop();
-    });
-
-    localStream = null;
-    screenStream = null;
-
-    room = null;
-
-    micOn = false;
-    camOn = false;
-    handUp = false;
 
     $("videoGrid").innerHTML = "";
     $("peopleList").innerHTML = "";
-    $("messages").innerHTML = "";
 
-    $("peopleCount").textContent = "0/5";
+    room = null;
 }
 
-// ==========================================
-// PAGE EXIT
-// ==========================================
-
 window.addEventListener("beforeunload", () => {
-
-    cleanup();
+    cleanupMedia();
 });
