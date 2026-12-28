@@ -1,12 +1,16 @@
 {
-  "name": "classora-five",
-  "version": "1.0.0",
-  "private": true,
-  "description": "Classora small live classroom with WebRTC mesh (maximum five participants)",
+  "name": "classora",
+  "version": "2.0.0",
+  "description": "Classora Online Classroom",
   "main": "server.js",
-  "scripts": { "start": "node server.js", "dev": "node --watch server.js" },
+  "scripts": {
+    "start": "node server.js"
+  },
   "dependencies": {
-    "express": "^4.21.2",
+    "express": "^5.1.0",
     "socket.io": "^4.8.1"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
