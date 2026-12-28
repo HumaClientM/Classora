@@ -5,13 +5,13 @@ const crypto = require("crypto");
 const fs = require("fs");
 const { Server } = require("socket.io");
 
-// ==========================================
-// CONFIGURATION
-// ==========================================
-
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+
+const io = new Server(server, {
+    pingInterval: 25000,
+    pingTimeout: 20000
+});
 
 const PORT = process.env.PORT || 3001;
 const MAX_PEOPLE = 5;
@@ -26,7 +26,6 @@ const rooms = new Map();
 // ==========================================
 
 app.use(express.json());
-
 app.use(express.static(PUBLIC_DIR));
 
 app.get("/api/health", (req, res) => {
@@ -34,6 +33,7 @@ app.get("/api/health", (req, res) => {
         ok: true,
         service: "Classora",
         maxPeople: MAX_PEOPLE,
+        activeRooms: rooms.size,
         publicDirectoryExists: fs.existsSync(PUBLIC_DIR),
         indexFileExists: fs.existsSync(INDEX_FILE)
     });
@@ -41,9 +41,7 @@ app.get("/api/health", (req, res) => {
 
 app.get("/", (req, res) => {
     if (!fs.existsSync(INDEX_FILE)) {
-        return res.status(500).send(
-            "Classora Error: index.html not found in public folder."
-        );
+        return res.status(500).send("Classora: index.html not found.");
     }
 
     res.sendFile(INDEX_FILE);
@@ -87,32 +85,74 @@ function updateRoster(room) {
     io.to(room.code).emit("roster", getRoster(room));
 }
 
+// ==========================================
+// END ROOM
+// ==========================================
+
+function endRoom(room) {
+    if (!room) return;
+
+    io.to(room.code).emit("class-ended");
+
+    for (const id of room.people.keys()) {
+        const member = io.sockets.sockets.get(id);
+
+        if (member) {
+            member.leave(room.code);
+            member.data.roomCode = null;
+            member.data.role = null;
+        }
+    }
+
+    rooms.delete(room.code);
+
+    console.log("Class ended:", room.code);
+}
+
+// ==========================================
+// LEAVE ROOM
+// ==========================================
+
 function leaveRoom(socket) {
     const code = socket.data.roomCode;
+
     if (!code) return;
 
     const room = getRoom(code);
+
     if (!room) {
         socket.data.roomCode = null;
+        socket.data.role = null;
+        socket.leave(code);
         return;
     }
 
     const wasTeacher = room.teacherId === socket.id;
 
     room.people.delete(socket.id);
-    socket.to(code).emit("peer-left", {
-        id: socket.id
-    });
 
     socket.leave(code);
+
     socket.data.roomCode = null;
     socket.data.role = null;
 
+    console.log(
+        "Leaving room:",
+        socket.id,
+        "Role:",
+        wasTeacher ? "teacher" : "student",
+        "Room:",
+        code
+    );
+
     if (wasTeacher) {
-        io.to(code).emit("class-ended");
-        rooms.delete(code);
+        endRoom(room);
         return;
     }
+
+    io.to(code).emit("peer-left", {
+        id: socket.id
+    });
 
     if (room.people.size === 0) {
         rooms.delete(code);
@@ -160,8 +200,6 @@ io.on("connection", socket => {
             messages: []
         };
 
-        rooms.set(code, room);
-
         const teacher = {
             id: socket.id,
             name: cleanText(payload.name, 30) || "معلم",
@@ -172,23 +210,23 @@ io.on("connection", socket => {
         };
 
         room.people.set(socket.id, teacher);
+        rooms.set(code, room);
 
         socket.join(code);
+
         socket.data.roomCode = code;
         socket.data.role = "teacher";
 
-        if (typeof callback === "function") {
-            callback({
-                ok: true,
-                code,
-                name: className,
-                subject,
-                role: "teacher",
-                selfId: socket.id,
-                people: getRoster(room),
-                messages: []
-            });
-        }
+        callback?.({
+            ok: true,
+            code,
+            name: className,
+            subject,
+            role: "teacher",
+            selfId: socket.id,
+            people: getRoster(room),
+            messages: []
+        });
 
         console.log("Class created:", code);
     });
@@ -234,6 +272,7 @@ io.on("connection", socket => {
         room.people.set(socket.id, student);
 
         socket.join(code);
+
         socket.data.roomCode = code;
         socket.data.role = "student";
 
@@ -257,6 +296,19 @@ io.on("connection", socket => {
         updateRoster(room);
 
         console.log("Student joined:", student.name, code);
+    });
+
+    // ======================================
+    // LEAVE CLASS
+    // ======================================
+
+    socket.on("leave-class", callback => {
+
+        leaveRoom(socket);
+
+        callback?.({
+            ok: true
+        });
     });
 
     // ======================================
@@ -352,7 +404,7 @@ io.on("connection", socket => {
     });
 
     // ======================================
-    // TEACHER MODERATION
+    // TEACHER CONTROL
     // ======================================
 
     socket.on("teacher-control", payload => {
@@ -389,21 +441,25 @@ io.on("connection", socket => {
         if (!room) return;
         if (socket.data.role !== "teacher") return;
 
-        io.to(room.code).emit("class-ended");
-
-        rooms.delete(room.code);
-
-        socket.data.roomCode = null;
-        socket.data.role = null;
+        endRoom(room);
     });
 
     // ======================================
     // DISCONNECT
     // ======================================
 
-    socket.on("disconnect", () => {
+    socket.on("disconnect", reason => {
 
-        console.log("Disconnected:", socket.id);
+        console.log(
+            "Disconnected:",
+            socket.id,
+            "Reason:",
+            reason,
+            "Role:",
+            socket.data.role || "none",
+            "Room:",
+            socket.data.roomCode || "none"
+        );
 
         leaveRoom(socket);
     });
@@ -424,6 +480,7 @@ server.listen(PORT, "0.0.0.0", () => {
     console.log("Project:", __dirname);
     console.log("Public folder:", PUBLIC_DIR);
     console.log("Index exists:", fs.existsSync(INDEX_FILE));
+    console.log("Max people:", MAX_PEOPLE);
 
     console.log("Server started successfully!");
 });
