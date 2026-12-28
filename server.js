@@ -1,18 +1,16 @@
-
 const express = require("express");
 const http = require("http");
 const path = require("path");
-const fs = require("fs");
 const crypto = require("crypto");
+const fs = require("fs");
 const { Server } = require("socket.io");
 
-// ===============================
-// SERVER CONFIGURATION
-// ===============================
+// ==========================================
+// CONFIGURATION
+// ==========================================
 
 const app = express();
 const server = http.createServer(app);
-
 const io = new Server(server);
 
 const PORT = process.env.PORT || 3001;
@@ -23,21 +21,13 @@ const INDEX_FILE = path.join(PUBLIC_DIR, "index.html");
 
 const rooms = new Map();
 
-// ===============================
-// STATIC FILES
-// ===============================
-
-console.log("Project directory:", __dirname);
-console.log("Public directory:", PUBLIC_DIR);
-console.log("Index file exists:", fs.existsSync(INDEX_FILE));
+// ==========================================
+// EXPRESS
+// ==========================================
 
 app.use(express.json());
 
 app.use(express.static(PUBLIC_DIR));
-
-// ===============================
-// HEALTH CHECK
-// ===============================
 
 app.get("/api/health", (req, res) => {
     res.json({
@@ -49,44 +39,40 @@ app.get("/api/health", (req, res) => {
     });
 });
 
-// ===============================
-// HOME PAGE
-// ===============================
-
 app.get("/", (req, res) => {
     if (!fs.existsSync(INDEX_FILE)) {
         return res.status(500).send(
-            "Classora Error: public/index.html was not found."
+            "Classora Error: index.html not found in public folder."
         );
     }
 
     res.sendFile(INDEX_FILE);
 });
 
-// ===============================
-// FALLBACK 404
-// ===============================
+// ==========================================
+// HELPERS
+// ==========================================
 
-app.use((req, res) => {
-    res.status(404).send("Classora: Page not found.");
-});
-
-// ===============================
-// HELPER FUNCTIONS
-// ===============================
-
-function makeCode() {
+function generateCode() {
     return crypto.randomBytes(3).toString("hex").toUpperCase();
 }
 
-function cleanText(value, max = 80) {
+function cleanText(value, maxLength = 100) {
     return String(value || "")
         .trim()
         .replace(/[<>]/g, "")
-        .slice(0, max);
+        .slice(0, maxLength);
 }
 
-function roomSummary(room) {
+function getRoom(code) {
+    return rooms.get(code);
+}
+
+function getPerson(room, id) {
+    return room ? room.people.get(id) : null;
+}
+
+function getRoster(room) {
     return [...room.people.values()].map(person => ({
         id: person.id,
         name: person.name,
@@ -97,27 +83,136 @@ function roomSummary(room) {
     }));
 }
 
-function sendRoster(code) {
-    const room = rooms.get(code);
+function updateRoster(room) {
+    io.to(room.code).emit("roster", getRoster(room));
+}
 
-    if (room) {
-        io.to(code).emit("roster", roomSummary(room));
+function leaveRoom(socket) {
+    const code = socket.data.roomCode;
+    if (!code) return;
+
+    const room = getRoom(code);
+    if (!room) {
+        socket.data.roomCode = null;
+        return;
+    }
+
+    const wasTeacher = room.teacherId === socket.id;
+
+    room.people.delete(socket.id);
+    socket.to(code).emit("peer-left", {
+        id: socket.id
+    });
+
+    socket.leave(code);
+    socket.data.roomCode = null;
+    socket.data.role = null;
+
+    if (wasTeacher) {
+        io.to(code).emit("class-ended");
+        rooms.delete(code);
+        return;
+    }
+
+    if (room.people.size === 0) {
+        rooms.delete(code);
+    } else {
+        updateRoster(room);
     }
 }
 
-// ===============================
+// ==========================================
 // SOCKET.IO
-// ===============================
+// ==========================================
 
 io.on("connection", socket => {
 
-    console.log("User connected:", socket.id);
+    console.log("Connected:", socket.id);
 
-    // ---------------------------
-    // JOIN ROOM HELPER
-    // ---------------------------
+    // ======================================
+    // CREATE CLASS
+    // ======================================
 
-    function joinRoom(room, name, role, callback) {
+    socket.on("create-class", (payload = {}, callback) => {
+
+        if (socket.data.roomCode) {
+            leaveRoom(socket);
+        }
+
+        const className =
+            cleanText(payload.className, 60) || "کلاس جدید";
+
+        const subject =
+            cleanText(payload.subject, 60);
+
+        let code = generateCode();
+
+        while (rooms.has(code)) {
+            code = generateCode();
+        }
+
+        const room = {
+            code,
+            name: className,
+            subject,
+            teacherId: socket.id,
+            people: new Map(),
+            messages: []
+        };
+
+        rooms.set(code, room);
+
+        const teacher = {
+            id: socket.id,
+            name: cleanText(payload.name, 30) || "معلم",
+            role: "teacher",
+            mic: false,
+            camera: false,
+            hand: false
+        };
+
+        room.people.set(socket.id, teacher);
+
+        socket.join(code);
+        socket.data.roomCode = code;
+        socket.data.role = "teacher";
+
+        if (typeof callback === "function") {
+            callback({
+                ok: true,
+                code,
+                name: className,
+                subject,
+                role: "teacher",
+                selfId: socket.id,
+                people: getRoster(room),
+                messages: []
+            });
+        }
+
+        console.log("Class created:", code);
+    });
+
+    // ======================================
+    // JOIN CLASS
+    // ======================================
+
+    socket.on("join-class", (payload = {}, callback) => {
+
+        if (socket.data.roomCode) {
+            leaveRoom(socket);
+        }
+
+        const code = cleanText(payload.code, 12).toUpperCase();
+        const room = getRoom(code);
+
+        if (!room) {
+            callback?.({
+                ok: false,
+                error: "کلاس پیدا نشد."
+            });
+            return;
+        }
 
         if (room.people.size >= MAX_PEOPLE) {
             callback?.({
@@ -127,109 +222,50 @@ io.on("connection", socket => {
             return;
         }
 
-        socket.join(room.code);
-
-        const person = {
+        const student = {
             id: socket.id,
-            name,
-            role,
+            name: cleanText(payload.name, 30) || "دانش‌آموز",
+            role: "student",
             mic: false,
             camera: false,
             hand: false
         };
 
-        room.people.set(socket.id, person);
+        room.people.set(socket.id, student);
 
-        socket.data.roomCode = room.code;
-        socket.data.role = role;
+        socket.join(code);
+        socket.data.roomCode = code;
+        socket.data.role = "student";
 
         callback?.({
             ok: true,
-            code: room.code,
+            code,
             name: room.name,
             subject: room.subject,
-            role,
+            role: "student",
             selfId: socket.id,
-            people: roomSummary(room),
+            people: getRoster(room),
             messages: room.messages.slice(-50)
         });
 
-        sendRoster(room.code);
-
-        socket.to(room.code).emit("peer-joined", {
+        socket.to(code).emit("peer-joined", {
             id: socket.id,
-            name,
-            role
+            name: student.name,
+            role: "student"
         });
-    }
 
-    // ---------------------------
-    // CREATE CLASS
-    // ---------------------------
+        updateRoster(room);
 
-    socket.on("create-class", (payload = {}, callback) => {
-
-        const name = cleanText(payload.className, 60) || "کلاس جدید";
-        const subject = cleanText(payload.subject, 60);
-
-        let code = makeCode();
-
-        while (rooms.has(code)) {
-            code = makeCode();
-        }
-
-        const room = {
-            code,
-            name,
-            subject,
-            teacherId: socket.id,
-            people: new Map(),
-            messages: []
-        };
-
-        rooms.set(code, room);
-
-        joinRoom(room, "معلم", "teacher", callback);
+        console.log("Student joined:", student.name, code);
     });
 
-    // ---------------------------
-    // JOIN CLASS
-    // ---------------------------
-
-    socket.on("join-class", (payload = {}, callback) => {
-
-        const code = cleanText(payload.code, 12).toUpperCase();
-        const room = rooms.get(code);
-
-        if (!room) {
-            callback?.({
-                ok: false,
-                error: "کلاس پیدا نشد یا پایان یافته است."
-            });
-            return;
-        }
-
-        if (room.people.size >= MAX_PEOPLE) {
-            callback?.({
-                ok: false,
-                error: "ظرفیت کلاس تکمیل است (حداکثر ۵ نفر)."
-            });
-            return;
-        }
-
-        const name = cleanText(payload.name, 30) || "دانش‌آموز";
-
-        joinRoom(room, name, "student", callback);
-    });
-
-    // ---------------------------
+    // ======================================
     // WEBRTC SIGNALING
-    // ---------------------------
+    // ======================================
 
     socket.on("signal", payload => {
 
-        const code = socket.data.roomCode;
-        const room = rooms.get(code);
+        const room = getRoom(socket.data.roomCode);
 
         if (!room || !payload) return;
 
@@ -243,14 +279,14 @@ io.on("connection", socket => {
         });
     });
 
-    // ---------------------------
+    // ======================================
     // CHAT
-    // ---------------------------
+    // ======================================
 
     socket.on("chat", text => {
 
-        const room = rooms.get(socket.data.roomCode);
-        const person = room?.people.get(socket.id);
+        const room = getRoom(socket.data.roomCode);
+        const person = getPerson(room, socket.id);
 
         if (!room || !person) return;
 
@@ -275,37 +311,37 @@ io.on("connection", socket => {
         io.to(room.code).emit("chat-message", message);
     });
 
-    // ---------------------------
-    // MICROPHONE / CAMERA STATUS
-    // ---------------------------
+    // ======================================
+    // PRESENCE
+    // ======================================
 
     socket.on("presence", state => {
 
-        const room = rooms.get(socket.data.roomCode);
-        const person = room?.people.get(socket.id);
+        const room = getRoom(socket.data.roomCode);
+        const person = getPerson(room, socket.id);
 
         if (!room || !person) return;
 
         person.mic = !!state?.mic;
         person.camera = !!state?.camera;
 
-        sendRoster(room.code);
+        updateRoster(room);
     });
 
-    // ---------------------------
+    // ======================================
     // RAISE HAND
-    // ---------------------------
+    // ======================================
 
     socket.on("raise-hand", value => {
 
-        const room = rooms.get(socket.data.roomCode);
-        const person = room?.people.get(socket.id);
+        const room = getRoom(socket.data.roomCode);
+        const person = getPerson(room, socket.id);
 
         if (!room || !person) return;
 
         person.hand = !!value;
 
-        sendRoster(room.code);
+        updateRoster(room);
 
         if (person.hand) {
             io.to(room.teacherId).emit("hand-raised", {
@@ -315,13 +351,13 @@ io.on("connection", socket => {
         }
     });
 
-    // ---------------------------
-    // TEACHER CONTROL
-    // ---------------------------
+    // ======================================
+    // TEACHER MODERATION
+    // ======================================
 
     socket.on("teacher-control", payload => {
 
-        const room = rooms.get(socket.data.roomCode);
+        const room = getRoom(socket.data.roomCode);
 
         if (!room) return;
         if (socket.data.role !== "teacher") return;
@@ -332,82 +368,62 @@ io.on("connection", socket => {
 
         if (!room.people.has(targetId)) return;
 
-        if (!["mute", "camera-off"].includes(action)) return;
+        if (!["mute", "camera-off"].includes(action)) {
+            return;
+        }
 
         io.to(targetId).emit("moderation", {
             action,
-            by: "معلم"
+            by: "teacher"
         });
     });
 
-    // ---------------------------
+    // ======================================
     // END CLASS
-    // ---------------------------
+    // ======================================
 
     socket.on("end-class", () => {
 
-        const code = socket.data.roomCode;
-        const room = rooms.get(code);
+        const room = getRoom(socket.data.roomCode);
 
         if (!room) return;
         if (socket.data.role !== "teacher") return;
 
-        io.to(code).emit("class-ended");
+        io.to(room.code).emit("class-ended");
 
-        rooms.delete(code);
+        rooms.delete(room.code);
+
+        socket.data.roomCode = null;
+        socket.data.role = null;
     });
 
-    // ---------------------------
+    // ======================================
     // DISCONNECT
-    // ---------------------------
+    // ======================================
 
     socket.on("disconnect", () => {
 
-        console.log("User disconnected:", socket.id);
+        console.log("Disconnected:", socket.id);
 
-        const code = socket.data.roomCode;
-        const room = rooms.get(code);
-
-        if (!room) return;
-
-        const wasTeacher = room.teacherId === socket.id;
-
-        room.people.delete(socket.id);
-
-        socket.to(code).emit("peer-left", {
-            id: socket.id
-        });
-
-        if (wasTeacher) {
-
-            io.to(code).emit("class-ended");
-
-            rooms.delete(code);
-
-        } else {
-
-            sendRoster(code);
-
-            if (room.people.size === 0) {
-                rooms.delete(code);
-            }
-        }
+        leaveRoom(socket);
     });
 
 });
 
-// ===============================
-// START SERVER
-// ===============================
+// ==========================================
+// SERVER START
+// ==========================================
 
 server.listen(PORT, "0.0.0.0", () => {
 
-    console.log("--------------------------------");
+    console.log("================================");
     console.log("       CLASSORA SERVER");
-    console.log("--------------------------------");
+    console.log("================================");
+
     console.log("Port:", PORT);
-    console.log("Public:", PUBLIC_DIR);
+    console.log("Project:", __dirname);
+    console.log("Public folder:", PUBLIC_DIR);
     console.log("Index exists:", fs.existsSync(INDEX_FILE));
-    console.log("Server is running!");
+
+    console.log("Server started successfully!");
 });
-```
