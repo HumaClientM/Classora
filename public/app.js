@@ -1,4 +1,23 @@
-const socket = io();
+const socket = io({
+  transports: ["websocket"],
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 1000,
+  timeout: 20000
+});
+
+socket.on("connect", () => {
+  console.log("Classora connected:", socket.id);
+});
+
+socket.on("connect_error", (error) => {
+  console.error("Classora connection error:", error.message);
+  toast("اتصال به سرور برقرار نشد.");
+});
+
+socket.on("disconnect", (reason) => {
+  console.warn("Classora disconnected:", reason);
+});
 const $ = id => document.getElementById(id);
 const panels = ["home","createPanel","joinPanel","classroom"];
 let room = null, localStream = null, screenStream = null, micOn = false, camOn = false, handUp = false;
