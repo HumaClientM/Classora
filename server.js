@@ -1,5 +1,4 @@
-?variant="standard" title="server.js — نسخه اصلاح‌شده Classora" id="73184"
-```js
+
 const express = require("express");
 const http = require("http");
 const path = require("path");
