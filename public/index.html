@@ -3,328 +3,108 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#101318">
-
     <title>Classora | کلاس آنلاین</title>
-
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-
-    <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="./style.css">
 </head>
-
 <body>
 
-    <div class="background-glow"></div>
+<header class="topbar">
+    <div class="brand">
+        <div class="logo">C</div>
+        <span>Classora</span>
+    </div>
+    <div class="connection">
+        <span id="statusDot"></span>
+        <span id="statusText">آماده اتصال</span>
+    </div>
+</header>
 
-    <!-- Header -->
-    <header class="topbar">
-        <a class="brand" href="/">
-            <div class="brand-icon">C</div>
-            <div>
-                <h1>Classora</h1>
-                <span>Online Classroom</span>
-            </div>
-        </a>
+<main id="home" class="home">
+    <section class="hero">
+        <div class="badge">ONLINE CLASSROOM</div>
+        <h1>یادگیری، بدون مرز.</h1>
+        <p>کلاس آنلاین خودت را بساز یا به کلاس دیگران بپیوند.</p>
+    </section>
 
-        <div class="connection-status">
-            <span id="connectionDot" class="status-dot offline"></span>
-            <span id="connectionText">در حال اتصال...</span>
+    <section class="cards">
+        <article class="card">
+            <h2>ایجاد کلاس</h2>
+            <p>برای شروع تدریس یک کلاس جدید بساز.</p>
+
+            <input id="teacherName" placeholder="نام معلم">
+            <input id="className" placeholder="نام کلاس">
+            <input id="subject" placeholder="موضوع درس">
+
+            <button id="createBtn">ایجاد کلاس</button>
+            <div id="createError" class="error"></div>
+        </article>
+
+        <article class="card">
+            <h2>ورود به کلاس</h2>
+            <p>با کد کلاس وارد جلسه آموزشی شو.</p>
+
+            <input id="studentName" placeholder="نام شما">
+            <input id="classCode" placeholder="کد کلاس">
+
+            <button id="joinBtn">ورود به کلاس</button>
+            <div id="joinError" class="error"></div>
+        </article>
+    </section>
+
+    <footer>Classora © 2026</footer>
+</main>
+
+<main id="classroom" class="classroom hidden">
+
+    <section class="room-header">
+        <div>
+            <h2 id="roomTitle">کلاس آنلاین</h2>
+            <span id="roomInfo"></span>
         </div>
-    </header>
 
+        <div class="room-code">
+            کد کلاس:
+            <strong id="visibleCode"></strong>
+            <button id="copyCode">کپی</button>
+        </div>
+    </section>
 
-    <!-- HOME -->
-    <main id="home" class="home-container">
+    <section class="video-grid" id="videoGrid"></section>
 
-        <section class="hero">
-            <div class="hero-badge">
-                <span class="badge-dot"></span>
-                فضای یادگیری آنلاین
-            </div>
+    <section class="control-bar">
+        <button id="micBtn">🎙️ میکروفون</button>
+        <button id="camBtn">📷 دوربین</button>
+        <button id="screenBtn">🖥️ اشتراک صفحه</button>
+        <button id="handBtn">✋ بالا بردن دست</button>
+        <button id="leaveBtn" class="danger">خروج</button>
+        <button id="endBtn" class="danger hidden">پایان کلاس</button>
+    </section>
 
-            <h2>
-                یادگیری را
-                <span>متفاوت</span>
-                تجربه کن.
-            </h2>
+    <section class="bottom-grid">
 
-            <p>
-                کلاس آنلاین بساز، دانش‌آموزان را دعوت کن
-                و در یک فضای تعاملی آموزش بده.
-            </p>
-        </section>
+        <div class="panel">
+            <h3>افراد حاضر</h3>
+            <div id="peopleList"></div>
+        </div>
 
+        <div class="panel chat-panel">
+            <h3>گفت‌وگو</h3>
+            <div id="messages"></div>
 
-        <section class="action-grid">
+            <form id="chatForm">
+                <input id="chatInput" placeholder="پیام خود را بنویس...">
+                <button>ارسال</button>
+            </form>
+        </div>
 
-            <!-- Teacher -->
-            <div class="action-card">
+    </section>
 
-                <div class="card-icon teacher-icon">
-                    <svg viewBox="0 0 24 24">
-                        <path d="M12 5v14M5 12h14"/>
-                    </svg>
-                </div>
+</main>
 
-                <h3>ساخت کلاس جدید</h3>
+<div id="toast" class="toast hidden"></div>
 
-                <p>
-                    برای شروع آموزش، یک کلاس جدید ایجاد کن.
-                </p>
-
-                <div class="form-group">
-                    <label for="teacherName">نام معلم</label>
-                    <input
-                        id="teacherName"
-                        type="text"
-                        maxlength="40"
-                        placeholder="نام خود را وارد کن"
-                    >
-                </div>
-
-                <div class="form-group">
-                    <label for="className">نام کلاس</label>
-                    <input
-                        id="className"
-                        type="text"
-                        maxlength="60"
-                        placeholder="مثلاً کلاس ریاضی"
-                    >
-                </div>
-
-                <div class="form-group">
-                    <label for="subject">موضوع درس</label>
-                    <input
-                        id="subject"
-                        type="text"
-                        maxlength="60"
-                        placeholder="مثلاً ریاضی پایه نهم"
-                    >
-                </div>
-
-                <div id="createError" class="error-message"></div>
-
-                <button id="createBtn" class="primary-button">
-                    ساخت کلاس
-                    <span>←</span>
-                </button>
-
-            </div>
-
-
-            <!-- Student -->
-            <div class="action-card">
-
-                <div class="card-icon student-icon">
-                    <svg viewBox="0 0 24 24">
-                        <path d="M15 3h6v6M10 14 21 3"/>
-                        <path d="M21 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h6"/>
-                    </svg>
-                </div>
-
-                <h3>ورود به کلاس</h3>
-
-                <p>
-                    با کد دریافتی از معلم وارد کلاس شو.
-                </p>
-
-                <div class="form-group">
-                    <label for="studentName">نام دانش‌آموز</label>
-                    <input
-                        id="studentName"
-                        type="text"
-                        maxlength="40"
-                        placeholder="نام خود را وارد کن"
-                    >
-                </div>
-
-                <div class="form-group">
-                    <label for="classCode">کد کلاس</label>
-                    <input
-                        id="classCode"
-                        type="text"
-                        maxlength="10"
-                        placeholder="مثلاً A3F92B"
-                        dir="ltr"
-                    >
-                </div>
-
-                <div id="joinError" class="error-message"></div>
-
-                <button id="joinBtn" class="primary-button">
-                    ورود به کلاس
-                    <span>←</span>
-                </button>
-
-            </div>
-
-        </section>
-
-        <footer class="home-footer">
-            Classora © 2026
-            <span>•</span>
-            ساخته شده برای یادگیری بهتر
-        </footer>
-
-    </main>
-
-
-    <!-- CLASSROOM -->
-    <main id="classroom" class="classroom hidden">
-
-        <section class="class-header">
-
-            <div class="room-information">
-                <div class="room-symbol">C</div>
-
-                <div>
-                    <h2 id="roomTitle">کلاس آنلاین</h2>
-
-                    <div class="room-subtitle">
-                        <span id="roomMeta">در حال برگزاری</span>
-                        <span class="separator">•</span>
-                        <span class="live-label">LIVE</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="room-actions">
-                <div class="class-code">
-                    <span>کد کلاس:</span>
-                    <strong id="visibleCode">------</strong>
-                    <button id="copyCode" title="کپی کد">▣</button>
-                </div>
-
-                <button id="leaveBtn" class="leave-button">
-                    خروج از کلاس
-                </button>
-
-                <button id="endBtn" class="end-button hidden">
-                    پایان کلاس
-                </button>
-            </div>
-
-        </section>
-
-
-        <section class="class-layout">
-
-            <!-- Main Area -->
-            <div class="main-area">
-
-                <div class="video-grid" id="videoGrid">
-
-                    <div class="empty-video">
-                        <div class="empty-icon">◉</div>
-                        <p>در انتظار اتصال اعضای کلاس...</p>
-                    </div>
-
-                </div>
-
-
-                <!-- Controls -->
-                <div class="control-bar">
-
-                    <button id="micBtn" class="control-button" title="میکروفون">
-                        <span class="control-icon">🎙</span>
-                        <span class="control-label">میکروفون</span>
-                    </button>
-
-                    <button id="camBtn" class="control-button" title="دوربین">
-                        <span class="control-icon">📷</span>
-                        <span class="control-label">دوربین</span>
-                    </button>
-
-                    <button id="screenBtn" class="control-button" title="اشتراک صفحه">
-                        <span class="control-icon">▣</span>
-                        <span class="control-label">اشتراک صفحه</span>
-                    </button>
-
-                    <button id="handBtn" class="control-button" title="بالا بردن دست">
-                        <span class="control-icon">✋</span>
-                        <span class="control-label">بالا بردن دست</span>
-                    </button>
-
-                </div>
-
-            </div>
-
-
-            <!-- Sidebar -->
-            <aside class="sidebar">
-
-                <div class="sidebar-tabs">
-                    <button class="sidebar-tab active" data-tab="people">
-                        افراد
-                        <span id="peopleCount">0</span>
-                    </button>
-
-                    <button class="sidebar-tab" data-tab="chat">
-                        گفتگو
-                    </button>
-                </div>
-
-
-                <!-- People -->
-                <div id="peoplePanel" class="sidebar-panel">
-
-                    <div class="panel-heading">
-                        <h3>اعضای کلاس</h3>
-                        <span class="online-label">آنلاین</span>
-                    </div>
-
-                    <div id="peopleList" class="people-list">
-                    </div>
-
-                </div>
-
-
-                <!-- Chat -->
-                <div id="chatPanel" class="sidebar-panel hidden">
-
-                    <div id="messages" class="messages">
-                        <div class="chat-welcome">
-                            <div>💬</div>
-                            <p>به گفتگوی کلاس خوش آمدید.</p>
-                        </div>
-                    </div>
-
-                    <form id="chatForm" class="chat-form">
-
-                        <input
-                            id="chatInput"
-                            type="text"
-                            maxlength="1000"
-                            placeholder="پیام خود را بنویس..."
-                            autocomplete="off"
-                        >
-
-                        <button type="submit" id="sendMessage">
-                            ➤
-                        </button>
-
-                    </form>
-
-                </div>
-
-            </aside>
-
-        </section>
-
-    </main>
-
-
-    <!-- Toast -->
-    <div id="toast" class="toast"></div>
-
-
-    <!-- Socket.IO -->
-    <script src="/socket.io/socket.io.js"></script>
-
-    <!-- Application -->
-    <script src="/app.js"></script>
+<script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+<script src="./app.js"></script>
 
 </body>
 </html>
